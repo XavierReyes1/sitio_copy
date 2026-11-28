@@ -1,4 +1,4 @@
-# SpendAudit — Backend (Fase 2)
+# SpendAudit — Backend (Fase 2) y Docker (Fase 4)
 
 SaaS multi-empresa que audita comprobantes de gastos contra la política de cada empresa (semáforo Verde / Amarillo / Rojo).
 .NET 10 · Clean Architecture · EF Core (Code-First) · PostgreSQL · JWT · FluentValidation.
@@ -7,8 +7,10 @@ SaaS multi-empresa que audita comprobantes de gastos contra la política de cada
 
 ```
 SpendAudit/
-├── infra/                       # PostgreSQL local en Docker (+ .env)
+├── infra/                       # API + PostgreSQL local en Docker (+ .env)
 └── backend/
+    ├── Dockerfile               # Imagen multi-stage de la API
+    ├── .dockerignore
     ├── SpendAudit.Domain/       # Entidades, enums. Sin referencias a EF Core ni a paquetes
     ├── SpendAudit.Application/  # Features/<Feature>/{DTOs,Validators,Services}, interfaces de repositorios
     ├── SpendAudit.Infrastructure/  # DbContext, repositorios, JWT, BCrypt, PdfPig, almacenamiento
@@ -19,13 +21,30 @@ SpendAudit/
 
 Regla de dependencia: `API → Application → Domain` e `Infrastructure → Application → Domain`.
 
-## Puesta en marcha
+## Puesta en marcha con Docker (Fase 4)
+
+```bash
+cd infra
+cp .env.example .env             # cambia POSTGRES_PASSWORD y genera JWT_KEY
+docker compose up --build -d
+docker compose ps                # API y DB deben quedar healthy
+```
+
+La API queda en `http://localhost:5080`; comprueba su estado con
+`curl http://localhost:5080/health`. Compose espera a que PostgreSQL esté healthy
+y aplica las migraciones al iniciar. Los datos de PostgreSQL y los comprobantes
+subidos persisten en volúmenes Docker.
+
+Para detener los servicios sin borrar datos: `docker compose down`. Para borrar
+también los datos persistidos: `docker compose down --volumes`.
+
+## Puesta en marcha sin Docker
 
 ```bash
 # 1. Base de datos
 cd infra
 cp .env.example .env            # cambia POSTGRES_PASSWORD
-docker compose up -d
+docker compose up -d db
 
 # 2. Configuración de la API
 cd ../backend/SpendAudit.API
@@ -77,4 +96,4 @@ El motor (`MotorAuditoria`) es una clase pura, sin base de datos; el servicio le
 
 ## Pendiente para las siguientes fases
 
-Dockerfile multi-stage y compose completo (Fase 4); variables de entorno en Render/Neon y `Database__MigrateOnStartup=true` (Fase 5); frontend (Fase 3).
+Variables de entorno en Render/Neon, almacenamiento persistente externo y despliegue (Fase 5).

@@ -1,4 +1,4 @@
-# Base de datos de DESARROLLO local. Las credenciales salen de infra/.env (no se sube a Git).
+# API y base de datos para desarrollo local. Las credenciales salen de infra/.env.
 services:
   db:
     image: postgres:16-alpine
@@ -18,5 +18,33 @@ services:
       timeout: 5s
       retries: 10
 
+  api:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_HTTP_PORTS: 8080
+      ConnectionStrings__PostgresConnection: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
+      Jwt__Key: ${JWT_KEY:?Define JWT_KEY en infra/.env}
+      Cors__AllowedOrigins: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      Database__MigrateOnStartup: "true"
+      Storage__RootPath: /app/uploads
+    ports:
+      - "${API_PORT:-5080}:8080"
+    volumes:
+      - spendaudit-uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
 volumes:
   spendaudit-pgdata:
+  spendaudit-uploads:
