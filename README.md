@@ -1,99 +1,228 @@
-# SpendAudit — Backend (Fase 2) y Docker (Fase 4)
+# SpendAudit
 
-SaaS multi-empresa que audita comprobantes de gastos contra la política de cada empresa (semáforo Verde / Amarillo / Rojo).
-.NET 10 · Clean Architecture · EF Core (Code-First) · PostgreSQL · JWT · FluentValidation.
+SpendAudit es una aplicación web SaaS multiempresa para registrar, organizar y auditar comprobantes de gastos. Los empleados cargan facturas a un álbum y las liquidan en lotes; el sistema compara cada comprobante con la política de su empresa y muestra un resultado **Verde, Amarillo o Rojo**.
 
-## Estructura
+Proyecto académico desarrollado por fases. El repositorio incluye una API .NET, un cliente React y configuración para desarrollo local con Docker y despliegue del frontend/backend en servicios cloud.
 
-```
-SpendAudit/
-├── infra/                       # API + PostgreSQL local en Docker (+ .env)
-└── backend/
-    ├── Dockerfile               # Imagen multi-stage de la API
-    ├── .dockerignore
-    ├── SpendAudit.Domain/       # Entidades, enums. Sin referencias a EF Core ni a paquetes
-    ├── SpendAudit.Application/  # Features/<Feature>/{DTOs,Validators,Services}, interfaces de repositorios
-    ├── SpendAudit.Infrastructure/  # DbContext, repositorios, JWT, BCrypt, PdfPig, almacenamiento
-    ├── SpendAudit.API/          # Controllers, middleware global, Program.cs
-    ├── SpendAudit.Tests/        # xUnit: motor de auditoría y parser
-    └── SpendAudit.http          # Pruebas manuales (2 empresas, aislamiento, errores)
-```
+## Funcionalidades
 
-Regla de dependencia: `API → Application → Domain` e `Infrastructure → Application → Domain`.
+- Registro de empresa con creación de su usuario Administrador y política inicial.
+- Inicio de sesión con JWT y autorización por rol: `Admin`, `Empleado` y `Auditor`.
+- Administración de puestos y usuarios de la empresa.
+- Configuración de la política: vigencia máxima, topes diarios por puesto y términos restringidos.
+- Álbum de comprobantes PDF, JPG y PNG; validación del archivo y campos editables.
+- Lectura de texto de PDFs y OCR de imágenes en el navegador con Tesseract.js.
+- Liquidación atómica de uno o más borradores y consulta del resultado/historial de lotes.
+- Aislamiento de datos entre empresas (tenants).
 
-## Puesta en marcha con Docker (Fase 4)
+### Reglas del semáforo
 
-```bash
-cd infra
-cp .env.example .env             # cambia POSTGRES_PASSWORD y genera JWT_KEY
-docker compose up --build -d
-docker compose ps                # API y DB deben quedar healthy
-```
-
-La API queda en `http://localhost:5080`; comprueba su estado con
-`curl http://localhost:5080/health`. Compose espera a que PostgreSQL esté healthy
-y aplica las migraciones al iniciar. Los datos de PostgreSQL y los comprobantes
-subidos persisten en volúmenes Docker.
-
-Para detener los servicios sin borrar datos: `docker compose down`. Para borrar
-también los datos persistidos: `docker compose down --volumes`.
-
-## Puesta en marcha sin Docker
-
-```bash
-# 1. Base de datos
-cd infra
-cp .env.example .env            # cambia POSTGRES_PASSWORD
-docker compose up -d db
-
-# 2. Configuración de la API
-cd ../backend/SpendAudit.API
-cp .env.example .env            # misma clave de BD; genera Jwt__Key con: openssl rand -base64 48
-
-# 3. Migración inicial (Code-First)
-cd ..
-dotnet tool install --global dotnet-ef        # una sola vez
-dotnet ef migrations add Inicial --project SpendAudit.Infrastructure --startup-project SpendAudit.API --output-dir Persistence/Migrations
-dotnet ef database update      --project SpendAudit.Infrastructure --startup-project SpendAudit.API
-
-# 4. Pruebas y ejecución
-dotnet test
-dotnet run --project SpendAudit.API       # http://localhost:5080  ·  documentación: /scalar/v1
-```
-
-Luego abre `backend/SpendAudit.http` y ejecútalo de arriba hacia abajo.
-
-## Cómo se garantiza el aislamiento entre empresas
-
-1. El **login** emite un JWT firmado con los Claims `sub`, `empresaId` y `role`.
-2. `HttpCurrentTenantService` lee `empresaId` del token validado. Ningún endpoint lo recibe del body, la ruta o el query.
-3. `SpendAuditDbContext` aplica `HasQueryFilter(e => e.EmpresaId == EmpresaIdActual)` a **todas** las entidades con `EmpresaId` (vía `IEmpresaScoped`). Sin sesión no se ve ninguna fila.
-4. Al guardar, el DbContext asigna `EmpresaId` a lo nuevo y lanza excepción si alguien intenta escribir en otra empresa.
-5. Un recurso de otra empresa responde **404** (no 403): para el usuario no existe.
-6. Solo hay `IgnoreQueryFilters()` en tres consultas marcadas como "global": login, email único y RTN único.
-
-## Auditoría (HU-09)
-
-| Resultado | Regla |
+| Resultado | Ejemplos |
 |---|---|
-| Rojo | Factura duplicada (mismo RTN de proveedor + número) · contiene un término restringido |
-| Amarillo | Antigüedad mayor que la vigencia máxima · total del día del usuario supera el tope de su puesto |
-| Verde | Sin hallazgos |
+| **Rojo** | Factura duplicada dentro de la empresa o presencia de un término restringido. |
+| **Amarillo** | Factura fuera de la vigencia máxima o gasto diario por encima del tope del puesto. |
+| **Verde** | Sin hallazgos. |
 
-El motor (`MotorAuditoria`) es una clase pura, sin base de datos; el servicio le entrega el contexto. Amarillo y Rojo son **resultados de negocio**, no excepciones: FluentValidation valida la forma de las peticiones y el middleware global convierte sus errores en `400`.
+Las reglas de auditoría son resultados de negocio, no errores HTTP. La liquidación valida que los comprobantes tengan los datos requeridos y guarda el lote en una sola operación.
 
-## Decisiones que conviene conocer
+## Tecnologías
 
-- **Unidad de trabajo:** los repositorios `Add/Remove` solo marcan el cambio y el servicio llama una vez a `SaveChangesAsync()`. Así registrar una empresa (empresa + admin + política) o liquidar un lote es atómico. Es la única diferencia con los repositorios de la clase, que guardan en cada `AddAsync`.
-- **Servicios de aplicación:** los controladores son delgados; la lógica vive en `Features/<X>/Services`.
-- **Cambios respecto al contrato de la Fase 1:** (a) los endpoints personales de gastos admiten `Empleado` y `Admin`; (b) se agrega `GET /gastos/{id}/archivo` (descarga autenticada, no hay archivos estáticos); (c) `ComprobanteResponseDto` incluye `Items`; (d) el multipart se recibe en `CreateBorradorForm` (API) y se traduce al DTO de Application.
-- **Formato del 400:** lista `[{ propertyName, errorMessage }]`, igual a `validationResult.Errors` de la Clase 8. Verifícalo contra el extractor de errores de la Clase 16 antes de la Fase 3.
-- **Extracción de PDF:** son heurísticas con expresiones regulares para facturas hondureñas (CAI, RTN, número `000-000-00-00000000`, fechas `dd/MM/yyyy`). Ajústalas con facturas reales de tu temática (`ParserComprobante`). Imágenes y PDFs escaneados no tienen OCR: el empleado completa los datos (HU-06).
-- **Archivos:** se guardan en disco (`Storage__RootPath`). En Render (plan gratuito) el disco es efímero; para la Fase 5 hay que guardarlos en un servicio de objetos o en la base de datos.
-- **Zona horaria:** "hoy" y los días de vigencia se calculan en UTC−6 (Honduras no tiene horario de verano).
-- **JWT:** va firmado (HS256), no cifrado; el contenido es legible pero no alterable.
-- **Swagger/Scalar:** solo en Development (o `Docs__Enabled=true`). Para probar endpoints protegidos usa `SpendAudit.http`.
+- **Backend:** .NET 10, ASP.NET Core Web API, Clean Architecture, Entity Framework Core, PostgreSQL, JWT, BCrypt, FluentValidation y PdfPig.
+- **Frontend:** React, TypeScript, Vite, Tailwind CSS, React Hook Form, Zod, Axios y Vitest.
+- **OCR en imágenes:** Tesseract.js en el navegador; requiere conexión durante la primera descarga del motor y los datos de idioma español.
+- **Infraestructura:** Docker Compose, Supabase PostgreSQL, Render para la API y Vercel para el SPA.
 
-## Pendiente para las siguientes fases
+## Estructura del repositorio
 
-Variables de entorno en Render/Neon, almacenamiento persistente externo y despliegue (Fase 5).
+```text
+SpendAudit/
+├── backend/
+│   ├── SpendAudit.Domain/             # Entidades, enums y contratos del dominio
+│   ├── SpendAudit.Application/        # Casos de uso, DTOs, validadores e interfaces
+│   ├── SpendAudit.Infrastructure/     # EF Core, PostgreSQL, repositorios y servicios
+│   ├── SpendAudit.API/                # Controladores, configuración y middleware HTTP
+│   ├── SpendAudit.Tests/              # Pruebas xUnit del parser y motor de auditoría
+│   ├── Dockerfile                     # Publicación multi-stage de la API
+│   ├── .dockerignore
+│   └── SpendAudit.http                # Peticiones manuales de API
+├── frontend/
+│   ├── src/core/                      # Cliente HTTP, sesión, utilidades y UI compartida
+│   ├── src/features/                  # Auth, usuarios, políticas y gastos
+│   ├── src/router/                    # Rutas y guardias por autenticación/rol
+│   └── vercel.json                    # Fallback SPA para React Router
+└── infra/
+    ├── docker-compose.yml             # API y PostgreSQL locales
+    ├── .env.example                   # Variables de Docker local (sin secretos)
+    └── supabase-migrations.sql        # SQL generado desde migraciones EF Core
+```
+
+La regla de dependencias del backend es `API → Application → Domain` e `Infrastructure → Application → Domain`. El dominio no depende de Entity Framework ni de la API.
+
+## Requisitos
+
+- .NET SDK 10.
+- Node.js compatible con la versión de Vite del proyecto y pnpm.
+- Docker Desktop si se desea ejecutar PostgreSQL y la API en contenedores.
+- Para despliegue: proyectos/cuentas de Supabase, Render y Vercel.
+
+## Ejecución local con Docker
+
+Desde PowerShell, en la raíz del repositorio:
+
+```powershell
+Copy-Item infra\.env.example infra\.env
+```
+
+Edita `infra/.env` y reemplaza `POSTGRES_PASSWORD` y `JWT_KEY` por valores propios. `JWT_KEY` debe tener al menos 32 caracteres; no subas el `.env` al repositorio. Después ejecuta:
+
+```powershell
+Set-Location infra
+docker compose up --build -d
+docker compose ps
+```
+
+La API queda disponible en `http://localhost:5080`, y PostgreSQL en el puerto definido por `DB_PORT` (por defecto `5432`). Verifica la API en `http://localhost:5080/health`; debe devolver `{"estado":"ok"}`. Compose espera a que PostgreSQL esté saludable, aplica las migraciones de EF Core al iniciar y guarda la base y los archivos subidos en volúmenes Docker. Scalar/OpenAPI se expone en Development, no en la configuración Docker de Production.
+
+Para detener los servicios preservando datos:
+
+```powershell
+docker compose down
+```
+
+Para borrar también los datos persistidos, elimina los volúmenes (acción destructiva):
+
+```powershell
+docker compose down --volumes
+```
+
+## Ejecución local sin Docker para la API
+
+Se puede usar PostgreSQL local o levantar solo la base con Compose:
+
+```powershell
+Set-Location infra
+docker compose up -d db
+```
+
+Copia `backend/SpendAudit.API/.env.example` a `backend/SpendAudit.API/.env` y configura la cadena local y `Jwt__Key`. Ejecuta los comandos de EF desde el directorio de la API para que también encuentre ese `.env`:
+
+```powershell
+Set-Location backend\SpendAudit.API
+dotnet tool restore
+dotnet tool run dotnet-ef database update --project ..\SpendAudit.Infrastructure --startup-project .
+dotnet run
+```
+
+La API usa `http://localhost:5080` con el perfil local. No copies secretos a `appsettings.json`.
+
+## Ejecución del frontend
+
+Desde otra terminal:
+
+```powershell
+Set-Location frontend
+Copy-Item .env.example .env
+pnpm install
+pnpm dev
+```
+
+El cliente queda en `http://localhost:5173`. La variable local `VITE_API_BASE_URL` en `frontend/.env` debe apuntar a `http://localhost:5080/api/v1`. Vite lee las variables al arrancar; reinicia el servidor si cambias `.env`.
+
+## Pruebas y compilación
+
+Backend, desde `backend/`:
+
+```powershell
+dotnet test SpendAudit.sln
+dotnet build SpendAudit.sln --configuration Release
+```
+
+Frontend, desde `frontend/`:
+
+```powershell
+pnpm test
+pnpm build
+```
+
+Para probar endpoints protegidos manualmente, abre `backend/SpendAudit.http`, registra una empresa e inicia sesión para obtener un JWT.
+
+## API principal
+
+Prefijo: `/api/v1`.
+
+| Método | Ruta | Acceso/uso |
+|---|---|---|
+| `POST` | `/auth/registro-empresa` | Registro de empresa y administrador inicial. |
+| `POST` | `/auth/login` | Inicio de sesión; devuelve JWT. |
+| `GET`, `POST` | `/puestos` | Consultar puestos (Admin/Auditor) y crear (Admin). |
+| `GET`, `POST` | `/usuarios` | Listar y crear usuarios (Admin). |
+| `GET`, `PUT` | `/politicas` | Consultar (Admin/Auditor) y modificar (Admin) la política. |
+| `POST` | `/gastos/borrador` | Cargar comprobante multipart (Empleado/Admin). |
+| `GET` | `/gastos/album` | Consultar borradores propios. |
+| `GET`, `PUT`, `DELETE` | `/gastos/{id}` | Consultar, editar o eliminar un borrador propio. |
+| `GET` | `/gastos/{id}/archivo` | Descargar archivo con autenticación y aislamiento por empresa. |
+| `POST` | `/gastos/liquidar-lote` | Auditar y liquidar comprobantes seleccionados. |
+| `GET` | `/gastos/lotes` | Consultar lotes según rol. |
+| `GET` | `/gastos/lotes/{id}` | Consultar detalle de lote. |
+| `GET` | `/health` | Comprobación de disponibilidad, anónima. |
+
+Los errores de validación devuelven HTTP 400 con una lista de `propertyName` y `errorMessage`; los errores de negocio devuelven un objeto `{ "mensaje": "..." }`. Los detalles internos de errores HTTP 500 se registran en los logs del backend y no se exponen al cliente.
+
+## Seguridad y aislamiento multiempresa
+
+- El JWT firmado (HS256) incluye identidad, `empresaId` y rol. Está firmado, no cifrado; no debe tratarse como almacén de información secreta.
+- `HttpCurrentTenantService` obtiene el tenant de los claims validados. Las operaciones normales no aceptan `EmpresaId` desde el cliente.
+- EF Core aplica filtros globales por empresa a las entidades tenant-scoped. Al guardar, el `DbContext` asigna/verifica el tenant.
+- Un recurso de otra empresa se trata como inexistente (404) para no revelar su existencia.
+- Las contraseñas se guardan con BCrypt. Las claves y cadenas de conexión se configuran mediante variables de entorno y no se versionan.
+- Los archivos no se sirven como contenido público: la descarga pasa por un endpoint autenticado.
+
+## Base de datos y migraciones
+
+El esquema está definido por migraciones Code First en `backend/SpendAudit.Infrastructure/Persistence/Migrations/`. La herramienta local `dotnet-ef` está fijada en `backend/dotnet-tools.json`.
+
+Para inicializar Supabase desde cero, se puede ejecutar `infra/supabase-migrations.sql` en el SQL Editor; fue generado desde la migración EF existente y registra la migración en `__EFMigrationsHistory`. Alternativamente, deja que la API aplique las migraciones con `Database__MigrateOnStartup=true`. **No combines ambos métodos para una base ya inicializada**; elige uno y verifica la tabla de historial antes de migrar.
+
+En Render configura la cadena PostgreSQL de Supabase en `ConnectionStrings__PostgresConnection` (usa una opción de conexión compatible con el host y SSL requeridos por Supabase) y configura `Jwt__Key`. No compartas ni incluyas esos valores en el frontend. Para producción, revisa cuidadosamente si conviene aplicar migraciones al iniciar; coordina una sola instancia de migración durante cada despliegue.
+
+## Despliegue cloud
+
+### API en Render
+
+1. Conecta el repositorio de GitHub y crea un Web Service con runtime **Docker**.
+2. Usa `backend` como Root Directory y `Dockerfile` como Dockerfile Path.
+3. Configura como variables privadas:
+   - `ConnectionStrings__PostgresConnection`
+   - `Jwt__Key` (mínimo 32 caracteres, aleatoria y secreta)
+   - `Database__MigrateOnStartup` (`false` si el SQL/migración ya se aplicó; `true` si la instancia debe aplicar las migraciones al iniciar)
+   - `Cors__AllowedOrigins` (dominio HTTPS exacto de Vercel)
+   - `Storage__RootPath` (ruta de almacenamiento configurada en el servicio)
+4. Comprueba `https://<servicio>.onrender.com/health`.
+
+### Frontend en Vercel
+
+1. Importa el mismo repositorio y configura `frontend` como Root Directory.
+2. Usa el comando de build `pnpm build` y output directory `dist`.
+3. Configura `VITE_API_BASE_URL=https://<servicio>.onrender.com/api/v1` en los entornos de Vercel y redepliega.
+4. Añade el dominio HTTPS de Vercel a `Cors__AllowedOrigins` en Render y redepliega la API.
+
+El nombre de variable correcto es `VITE_API_BASE_URL` (no `VITE_API_URL`). `frontend/vercel.json` ya reescribe las rutas de React Router a `index.html`.
+
+### Archivos subidos y plan gratuito
+
+Actualmente los archivos se almacenan en disco local mediante `LocalFileStorageService`, bajo `Storage__RootPath/<empresaId>/<usuarioId>/...`. Supabase PostgreSQL almacena los datos y la referencia, **no el binario del archivo**. Un directorio dentro del contenedor no es almacenamiento persistente; en Render se requiere un disco persistente compatible con el plan, o implementar un servicio de objetos como Supabase Storage. Sin eso, los comprobantes pueden perderse al reiniciar o redeplegar la API.
+
+### Despliegues automáticos y CI
+
+Render y Vercel pueden desplegar automáticamente al actualizar `main` si sus proyectos están conectados a esa rama. Eso automatiza el despliegue, pero no equivale por sí solo a una integración continua que ejecute pruebas. Este repositorio todavía requiere un workflow de GitHub Actions si la entrega debe ejecutar `dotnet test`, `pnpm test` y `pnpm build` en cada Pull Request.
+
+## Fases del proyecto
+
+| Fase | Alcance |
+|---|---|
+| 1 | Contrato y diseño inicial de la solución/API. |
+| 2 | Backend .NET, modelo multiempresa, autenticación, gastos, políticas y auditoría. |
+| 3 | SPA React: autenticación, administración, políticas, álbum y lotes. |
+| 4 | Contenedores Docker para API y PostgreSQL en desarrollo. |
+| 5 | PostgreSQL cloud, API y frontend desplegados, configuración por entorno y despliegues automáticos. |
+

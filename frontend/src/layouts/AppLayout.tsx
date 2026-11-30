@@ -11,10 +11,10 @@ interface ItemMenu {
 }
 
 const MENU: ItemMenu[] = [
+  { ruta: '/administracion', etiqueta: 'Equipo y puestos', icono: '👥', roles: ['Admin'] },
   { ruta: '/album', etiqueta: 'Mi álbum', icono: '🗂️', roles: ['Empleado', 'Admin'] },
   { ruta: '/lotes', etiqueta: 'Lotes liquidados', icono: '🚦', roles: ['Empleado', 'Admin', 'Auditor'] },
   { ruta: '/politicas', etiqueta: 'Política de gastos', icono: '📜', roles: ['Admin', 'Auditor'] },
-  { ruta: '/administracion', etiqueta: 'Equipo y puestos', icono: '👥', roles: ['Admin'] },
 ]
 
 const claseEnlace = ({ isActive }: { isActive: boolean }) =>
