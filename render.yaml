@@ -1,0 +1,30 @@
+# Render Blueprint para desplegar la API .NET en el plan gratuito (Zero-Cost Stack).
+# En Render Dashboard: New + -> Blueprint -> conectar este repositorio.
+services:
+  - type: web
+    name: spendaudit-api
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: Database__MigrateOnStartup
+        value: "true"
+      - key: Storage__Provider
+        value: Supabase
+      - key: SupabaseStorage__Bucket
+        value: comprobantes
+      - key: ConnectionStrings__PostgresConnection
+        sync: false
+      - key: Jwt__Key
+        generateValue: true
+      - key: Cors__AllowedOrigins
+        sync: false
+      - key: SupabaseStorage__Url
+        sync: false
+      - key: SupabaseStorage__ServiceRoleKey
+        sync: false

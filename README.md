@@ -49,10 +49,14 @@ SpendAudit/
 │   ├── src/core/                      # Cliente HTTP, sesión, utilidades y UI compartida
 │   ├── src/features/                  # Auth, usuarios, políticas y gastos
 │   ├── src/router/                    # Rutas y guardias por autenticación/rol
+│   ├── Dockerfile                     # Build Vite + Nginx SPA
+│   ├── nginx.conf                     # Fallback SPA y caché de assets
 │   └── vercel.json                    # Fallback SPA para React Router
+├── .github/workflows/ci.yml           # CI con pruebas y build en push/PR a main
+├── render.yaml                        # Blueprint de Render para el backend Docker
 └── infra/
-    ├── docker-compose.yml             # API y PostgreSQL locales
-    ├── .env.example                   # Variables de Docker local (sin secretos)
+    ├── docker-compose.yml             # Sistema completo (db + api + frontend) en local
+    ├── .env.example                   # Variables de Docker local
     └── supabase-migrations.sql        # SQL generado desde migraciones EF Core
 ```
 
@@ -67,13 +71,13 @@ La regla de dependencias del backend es `API → Application → Domain` e `Infr
 
 ## Ejecución local con Docker
 
-Desde PowerShell, en la raíz del repositorio:
+Desde PowerShell, en la raíz del repositorio, crea la configuración local:
 
 ```powershell
 Copy-Item infra\.env.example infra\.env
 ```
 
-Edita `infra/.env` y reemplaza `POSTGRES_PASSWORD` y `JWT_KEY` por valores propios. `JWT_KEY` debe tener al menos 32 caracteres; no subas el `.env` al repositorio. Después ejecuta:
+Edita `infra/.env` y cambia `POSTGRES_PASSWORD` y `JWT_KEY`. Luego inicia los tres servicios:
 
 ```powershell
 Set-Location infra
@@ -81,7 +85,13 @@ docker compose up --build -d
 docker compose ps
 ```
 
-La API queda disponible en `http://localhost:5080`, y PostgreSQL en el puerto definido por `DB_PORT` (por defecto `5432`). Verifica la API en `http://localhost:5080/health`; debe devolver `{"estado":"ok"}`. Compose espera a que PostgreSQL esté saludable, aplica las migraciones de EF Core al iniciar y guarda la base y los archivos subidos en volúmenes Docker. Scalar/OpenAPI se expone en Development, no en la configuración Docker de Production.
+- **Frontend (SPA):** `http://localhost:5173`
+- **API:** `http://localhost:5080` (`http://localhost:5080/health` debe devolver `{"estado":"ok"}`)
+- **PostgreSQL:** puerto `5432` (o `DB_PORT`)
+
+Compose espera a que PostgreSQL esté saludable, aplica las migraciones de EF Core al iniciar, espera a que la API esté saludable antes de levantar el frontend y persiste base y archivos en volúmenes Docker. Scalar/OpenAPI se expone en Development, no en la configuración Docker de Production.
+
+Ejecuta los comandos `docker compose` desde `infra/`, donde están el Compose y su archivo `.env`.
 
 Para detener los servicios preservando datos:
 
@@ -189,14 +199,19 @@ En Render configura la cadena PostgreSQL de Supabase en `ConnectionStrings__Post
 
 ### API en Render
 
-1. Conecta el repositorio de GitHub y crea un Web Service con runtime **Docker**.
-2. Usa `backend` como Root Directory y `Dockerfile` como Dockerfile Path.
+El repositorio incluye [`render.yaml`](render.yaml) para crear el servicio directamente como Blueprint (`New + → Blueprint` en Render) o de forma manual:
+
+1. Conecta el repositorio de GitHub y crea un Web Service con runtime **Docker** (o importa `render.yaml`).
+2. Usa `backend` como Root Directory y `Dockerfile` como Dockerfile Path (`autoDeploy` conectado a `main`).
 3. Configura como variables privadas:
    - `ConnectionStrings__PostgresConnection`
-   - `Jwt__Key` (mínimo 32 caracteres, aleatoria y secreta)
+   - `Jwt__Key` (mínimo 32 caracteres, aleatoria y secreta; `render.yaml` la autogenera)
    - `Database__MigrateOnStartup` (`false` si el SQL/migración ya se aplicó; `true` si la instancia debe aplicar las migraciones al iniciar)
    - `Cors__AllowedOrigins` (dominio HTTPS exacto de Vercel)
-   - `Storage__RootPath` (ruta de almacenamiento configurada en el servicio)
+   - `Storage__Provider=Supabase`
+   - `SupabaseStorage__Url` (`https://<tu-proyecto>.supabase.co`)
+   - `SupabaseStorage__ServiceRoleKey` (clave `service_role` del proyecto de Supabase; nunca la expongas en el frontend)
+   - `SupabaseStorage__Bucket=comprobantes`
 4. Comprueba `https://<servicio>.onrender.com/health`.
 
 ### Frontend en Vercel
@@ -208,13 +223,14 @@ En Render configura la cadena PostgreSQL de Supabase en `ConnectionStrings__Post
 
 El nombre de variable correcto es `VITE_API_BASE_URL` (no `VITE_API_URL`). `frontend/vercel.json` ya reescribe las rutas de React Router a `index.html`.
 
-### Archivos subidos y plan gratuito
+### Almacenamiento de archivos en la nube (Supabase Storage)
 
-Actualmente los archivos se almacenan en disco local mediante `LocalFileStorageService`, bajo `Storage__RootPath/<empresaId>/<usuarioId>/...`. Supabase PostgreSQL almacena los datos y la referencia, **no el binario del archivo**. Un directorio dentro del contenedor no es almacenamiento persistente; en Render se requiere un disco persistente compatible con el plan, o implementar un servicio de objetos como Supabase Storage. Sin eso, los comprobantes pueden perderse al reiniciar o redeplegar la API.
+En local/Docker la API usa `LocalFileStorageService` (`Storage__Provider=Local`). En producción, al configurar `Storage__Provider=Supabase` (o definir `SupabaseStorage__Url` y `SupabaseStorage__ServiceRoleKey`), la API usa `SupabaseFileStorageService`, que crea automáticamente el bucket privado `comprobantes` si no existe y guarda/descarga los archivos por API REST autenticada, evitando la pérdida de comprobantes por el disco efímero del plan gratuito de Render.
 
 ### Despliegues automáticos y CI
 
-Render y Vercel pueden desplegar automáticamente al actualizar `main` si sus proyectos están conectados a esa rama. Eso automatiza el despliegue, pero no equivale por sí solo a una integración continua que ejecute pruebas. Este repositorio todavía requiere un workflow de GitHub Actions si la entrega debe ejecutar `dotnet test`, `pnpm test` y `pnpm build` en cada Pull Request.
+- **CI en GitHub Actions:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ejecuta `dotnet build` / `dotnet test` y `pnpm typecheck` / `pnpm test` / `pnpm build` en cada `push` o `pull_request` hacia `main`.
+- **CD en Render y Vercel:** Al conectar ambos proyectos a la rama `main`, cada `git push` actualiza automáticamente el backend y el frontend en producción.
 
 ## Fases del proyecto
 

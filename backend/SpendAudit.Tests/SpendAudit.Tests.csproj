@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SpendAudit.Application\SpendAudit.Application.csproj" />
+    <ProjectReference Include="..\SpendAudit.Infrastructure\SpendAudit.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>

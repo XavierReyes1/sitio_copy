@@ -1,19 +1,20 @@
-# API y base de datos para desarrollo local. Las credenciales salen de infra/.env.
+# Sistema completo en local (db + api + frontend).
+# Las variables pueden personalizarse en infra/.env; si faltan, usa valores de desarrollo local.
 services:
   db:
     image: postgres:16-alpine
     container_name: spendaudit-db
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:-spendaudit}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-spendaudit_dev_local}
+      POSTGRES_DB: ${POSTGRES_DB:-spendaudit}
     ports:
       - "${DB_PORT:-5432}:5432"
     volumes:
       - spendaudit-pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-spendaudit} -d ${POSTGRES_DB:-spendaudit}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -22,12 +23,13 @@ services:
     build:
       context: ../backend
       dockerfile: Dockerfile
+    container_name: spendaudit-api
     restart: unless-stopped
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      ASPNETCORE_HTTP_PORTS: 8080
-      ConnectionStrings__PostgresConnection: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
-      Jwt__Key: ${JWT_KEY:?Define JWT_KEY en infra/.env}
+      PORT: 8080
+      ConnectionStrings__PostgresConnection: "Host=db;Port=5432;Database=${POSTGRES_DB:-spendaudit};Username=${POSTGRES_USER:-spendaudit};Password=${POSTGRES_PASSWORD:-spendaudit_dev_local}"
+      Jwt__Key: ${JWT_KEY:-SpendAudit_Dev_Only_Change_In_Prod_32Chars!}
       Cors__AllowedOrigins: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
       Database__MigrateOnStartup: "true"
       Storage__RootPath: /app/uploads
@@ -44,6 +46,20 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:5080/api/v1}
+    container_name: spendaudit-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   spendaudit-pgdata:

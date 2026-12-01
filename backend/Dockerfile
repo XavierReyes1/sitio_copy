@@ -12,12 +12,11 @@ RUN dotnet publish SpendAudit.API/SpendAudit.API.csproj \
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine AS runtime
 WORKDIR /app
 
-ENV ASPNETCORE_HTTP_PORTS=8080 \
-    Storage__RootPath=/app/uploads
+ENV Storage__RootPath=/app/uploads
 
 COPY --from=build /app/publish .
 RUN mkdir -p /app/uploads && chown -R app:app /app
 
 EXPOSE 8080
 USER app
-ENTRYPOINT ["dotnet", "SpendAudit.API.dll"]
+ENTRYPOINT ["sh", "-c", "export ASPNETCORE_HTTP_PORTS=${PORT:-8080}; exec dotnet SpendAudit.API.dll"]

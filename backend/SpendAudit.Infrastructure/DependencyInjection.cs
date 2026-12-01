@@ -38,7 +38,22 @@ public static class DependencyInjection
         services.AddSingleton<IJwtTokenService, JwtTokenService>();
         services.AddSingleton<IPasswordHasher, BCryptPasswordHasher>();
         services.AddSingleton<IExtractorTextoService, PdfPigExtractorService>();
-        services.AddSingleton<IFileStorageService, LocalFileStorageService>();
+
+        var supabaseStorage = config.GetSection(SupabaseStorageSettings.Seccion).Get<SupabaseStorageSettings>();
+        var usarSupabaseStorage =
+            string.Equals(config["Storage:Provider"], "Supabase", StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(supabaseStorage?.Url)
+                && !string.IsNullOrWhiteSpace(supabaseStorage.ServiceRoleKey));
+
+        if (usarSupabaseStorage)
+        {
+            services.AddSingleton(supabaseStorage ?? new SupabaseStorageSettings());
+            services.AddSingleton<IFileStorageService, SupabaseFileStorageService>();
+        }
+        else
+        {
+            services.AddSingleton<IFileStorageService, LocalFileStorageService>();
+        }
 
         return services;
     }
